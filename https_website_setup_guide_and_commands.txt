@@ -1,0 +1,98 @@
+================================================================================
+HTTPS WEBSITE SETUP GUIDE (XCA + APACHE HTTPD + FIREWALLD + SELINUX)
+Domain: www.itissprn.com / itissprn.com
+================================================================================
+
+--------------------------------------------------------------------------------
+PART 1: XCA EXPORT STEPS (AVOIDING MANUAL OPENSSL EXTRACTION)
+--------------------------------------------------------------------------------
+1. Export the Server Certificate:
+   - Open XCA -> Go to the "Certificates" tab.
+   - Select "www.itissprn.com" -> Click "Export".
+   - Export format: PEM (.crt) -> Save as: www.itissprn.com.crt
+
+2. Export the CA Chain Certificates:
+   - In "Certificates", select your Subordinate CA -> Click "Export".
+   - Export format: PEM (.crt) -> Save as: subca.crt
+   - Select your Root CA -> Click "Export".
+   - Export format: PEM (.crt) -> Save as: rootca.crt
+
+3. Export the Server Private Key:
+   - Switch to the "Private Keys" tab in XCA.
+   - Select the private key paired with "www.itissprn.com" -> Click "Export".
+   - Export format: PEM private (*.pem) (unencrypted) -> Save as: www.itissprn.com.key
+
+4. Transfer all 4 files (www.itissprn.com.crt, subca.crt, rootca.crt, www.itissprn.com.key)
+   to your server directory: /home/haster/pkilab/
+
+--------------------------------------------------------------------------------
+PART 2: SERVER CONFIGURATION & COMMANDS (RUN AS ROOT)
+--------------------------------------------------------------------------------
+
+# 1. Stop/mask Nginx and enable required services (httpd, sshd, firewalld)
+systemctl stop nginx.service
+systemctl disable nginx.service
+systemctl mask nginx.service
+systemctl unmask firewalld.service
+systemctl enable --now httpd sshd firewalld
+
+# 2. Configure firewall rules for HTTP and HTTPS
+firewall-cmd --add-service=http --add-service=https --permanent
+firewall-cmd --reload
+
+# 3. Create SSL directory, assemble fullchain certificate, and set permissions
+mkdir -p /etc/ssl/itissprn
+cat /home/haster/pkilab/www.itissprn.com.crt \
+    /home/haster/pkilab/subca.crt \
+    /home/haster/pkilab/rootca.crt > /etc/ssl/itissprn/fullchain.crt
+cp /home/haster/pkilab/www.itissprn.com.key /etc/ssl/itissprn/www.itissprn.com.key
+
+chmod 700 /etc/ssl/itissprn
+chmod 644 /etc/ssl/itissprn/fullchain.crt
+chmod 600 /etc/ssl/itissprn/www.itissprn.com.key
+
+# 4. Create web root directory, sample index page, and restore SELinux contexts
+mkdir -p /var/www/itissprn
+echo "hi I am Pranav The Aashiq" > /var/www/itissprn/index.html
+restorecon -Rv /etc/ssl/itissprn /var/www/itissprn
+
+# 5. Create Apache VirtualHost configuration (/etc/httpd/conf.d/itissprn.conf)
+cat <<'EOF' > /etc/httpd/conf.d/itissprn.conf
+<VirtualHost *:443>
+    ServerName www.itissprn.com
+    ServerAlias itissprn.com
+    DocumentRoot /var/www/itissprn
+    SSLEngine on
+    SSLCertificateFile /etc/ssl/itissprn/fullchain.crt
+    SSLCertificateKeyFile /etc/ssl/itissprn/www.itissprn.com.key
+</VirtualHost>
+
+<VirtualHost *:80>
+    ServerName www.itissprn.com
+    ServerAlias itissprn.com
+    Redirect permanent / https://www.itissprn.com/
+</VirtualHost>
+EOF
+
+# (Optional) Fix default ssl.conf missing localhost.crt error if present
+sed -i 's|^SSLCertificateFile /etc/pki/tls/certs/localhost.crt|SSLCertificateFile /etc/ssl/itissprn/fullchain.crt|' /etc/httpd/conf.d/ssl.conf
+sed -i 's|^SSLCertificateKeyFile /etc/pki/tls/private/localhost.key|SSLCertificateKeyFile /etc/ssl/itissprn/www.itissprn.com.key|' /etc/httpd/conf.d/ssl.conf
+
+# 6. Validate Apache syntax and restart httpd
+apachectl configtest
+systemctl restart httpd
+
+# 7. Map local DNS in /etc/hosts and trust the Root CA system-wide
+grep -q "www.itissprn.com" /etc/hosts || echo "127.0.0.1 www.itissprn.com itissprn.com" >> /etc/hosts
+cp /home/haster/pkilab/rootca.crt /etc/pki/ca-trust/source/anchors/itissprn-root.crt
+update-ca-trust
+
+--------------------------------------------------------------------------------
+PART 3: VERIFICATION COMMANDS
+--------------------------------------------------------------------------------
+systemctl is-active httpd firewalld sshd
+firewall-cmd --list-services
+ss -tlnp | grep httpd
+curl -I http://www.itissprn.com
+curl -I https://www.itissprn.com
+curl https://www.itissprn.com
